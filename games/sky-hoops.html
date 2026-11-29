@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sky Hoops</title>
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;800;900&display=swap" rel="stylesheet">
+<script src="timmy-data.js"></script>
+<script src="kit.js"></script>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>.boost{width:120px;height:10px;border-radius:9px;background:rgba(255,255,255,.18);overflow:hidden;margin-top:4px}.boost i{display:block;height:100%;background:linear-gradient(90deg,#3ee8ff,#b56bff)}</style>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const BX = 16, BY0 = 4, BY1 = 28;
+const shell = Kit.create({
+  id: 'sky-hoops', title: 'Sky Hoops', color: '#22c55e',
+  tagline: 'Timmy hitched a ride on a parrot! Fly through the hoops to keep the clock alive — dodge the flocks.',
+  keys: [['WASD / Arrows', 'Steer'], ['Mouse', 'Steer (move the pointer)'], ['Shift / Space', 'Boost'], ['Gold hoops', '+5 seconds']],
+  onStart: reset,
+});
+
+const renderer = Kit.renderer(THREE, { exposure: 0.95 });
+const scene = new THREE.Scene();
+scene.background = Kit.skyTexture(THREE, [[0, '#1e6fd9'], [0.5, '#7cc4ff'], [0.75, '#cfe8ff'], [1, '#cfe8ff']]);
+scene.fog = new THREE.Fog(0xcfe8ff, 110, 420);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(renderer), 0.04).texture;
+const camera = new THREE.PerspectiveCamera(65, 1, 0.1, 600);
+Kit.onResize(renderer, camera);
+scene.add(new THREE.HemisphereLight(0xe8f6ff, 0x557a3c, 0.5));
+const sun = new THREE.DirectionalLight(0xfff0d0, 2.0); sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024); Object.assign(sun.shadow.camera, { left: -20, right: 20, top: 20, bottom: -20, near: 1, far: 120 });
+scene.add(sun, sun.target);
+
+/* ---------- terrain ---------- */
+const CH = 220, CW = 220, NCH = 4;
+const hgt = (x, z) => {
+  const ax = Math.abs(x);
+  const valley = Math.min(38, Math.pow(Math.max(0, ax - 20) / 38, 1.5) * 30);
+  const rough = 1 + ax / 50;
+  const n = (Math.sin(x * 0.05 + z * 0.021) * 4 + Math.sin(z * 0.013 - x * 0.03) * 5 + Math.sin(x * 0.17 + z * 0.11) * 1.3 + Math.cos(z * 0.045) * 3) * rough;
+  return valley + n - 2.5;
+};
+const cLow = new THREE.Color(0x2f7a30), cMid = new THREE.Color(0x5f9a3a), cRock = new THREE.Color(0x7a6b5a), cSnow = new THREE.Color(0xf4f7fb), tmpC = new THREE.Color();
+const terrainM = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.95 });
+const chunks = [];
+function buildChunk(mesh, z0) {
+  const pos = mesh.geometry.attributes.position, col = mesh.geometry.attributes.color;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i) + z0; const h = hgt(x, z); pos.setY(i, h);
+    if (h < 0) tmpC.copy(cLow); else if (h < 10) tmpC.copy(cLow).lerp(cMid, h / 10); else if (h < 28) tmpC.copy(cMid).lerp(cRock, (h - 10) / 18); else tmpC.copy(cRock).lerp(cSnow, Math.min(1, (h - 28) / 10));
+    col.setXYZ(i, tmpC.r, tmpC.g, tmpC.b);
+  }
+  pos.needsUpdate = col.needsUpdate = true; mesh.geometry.computeVertexNormals(); mesh.position.z = z0; mesh.userData.z0 = z0;
+  // pine trees
+  if (!mesh.userData.trees) { const t = new THREE.InstancedMesh(treeG, treeM, 160); t.castShadow = true; mesh.userData.trees = t; scene.add(t); }
+  const t = mesh.userData.trees; let n = 0;
+  for (let i = 0; i < 400 && n < 160; i++) {
+    const x = Kit.rand(-CW / 2, CW / 2), z = z0 + Kit.rand(-CH / 2, CH / 2), h = hgt(x, z);
+    if (h < 0.5 || h > 24) continue;
+    const s = Kit.rand(0.8, 1.8); treeMat.compose(treeP.set(x, h, z), treeQ, treeS.set(s, s * Kit.rand(0.9, 1.3), s)); t.setMatrixAt(n++, treeMat);
+  }
+  t.count = n; t.instanceMatrix.needsUpdate = true;
+}
+const treeG = (() => { const g = new THREE.ConeGeometry(1.4, 4.5, 7); g.translate(0, 2.6, 0); return g; })();
+const treeM = new THREE.MeshStandardMaterial({ color: 0x2d6a35, flatShading: true, roughness: 0.9 });
+const treeMat = new THREE.Matrix4(), treeP = new THREE.Vector3(), treeQ = new THREE.Quaternion(), treeS = new THREE.Vector3();
+for (let i = 0; i < NCH; i++) {
+  const g = new THREE.PlaneGeometry(CW, CH, 55, 55); g.rotateX(-Math.PI / 2);
+  g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 3), 3));
+  const m = new THREE.Mesh(g, terrainM); m.receiveShadow = true; buildChunk(m, -i * CH + CH / 2 - 20); chunks.push(m); scene.add(m);
+}
+const water = new THREE.Mesh(new THREE.PlaneGeometry(CW, CH * NCH), new THREE.MeshStandardMaterial({ color: 0x1c64ad, roughness: 0.08, metalness: 0.2, transparent: false }));
+water.rotation.x = -Math.PI / 2; water.position.y = -1.5; scene.add(water);
+
+/* clouds */
+const cloudTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d'); for (let i = 0; i < 9; i++) { const x = 30 + Math.random() * 68, y = 45 + Math.random() * 40, r = 22 + Math.random() * 22; const gr = g.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, 'rgba(255,255,255,.95)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(0, 0, 128, 128); } const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; })();
+const clouds = [];
+for (let i = 0; i < 40; i++) { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: cloudTex, transparent: true, depthWrite: false, opacity: 0.9 })); s.scale.set(Kit.rand(25, 50), Kit.rand(12, 22), 1); s.position.set(Kit.rand(-110, 110), Kit.rand(30, 60), -Kit.rand(0, 600)); clouds.push(s); scene.add(s); }
+
+/* speed lines */
+const lineG = new THREE.BufferGeometry(); const LN = 60; const lp = new Float32Array(LN * 6); lineG.setAttribute('position', new THREE.BufferAttribute(lp, 3));
+const lines = new THREE.LineSegments(lineG, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0 })); scene.add(lines);
+const lineData = Array.from({ length: LN }, () => ({ x: Kit.rand(-12, 12), y: Kit.rand(-7, 7), z: Kit.rand(-60, 5) }));
+
+/* ---------- models ---------- */
+const loader = new GLTFLoader();
+let G;
+try { G = await Kit.loadModels(loader, { parrot: 'parrot', timmy: 'timmy', stork: 'stork', flamingo: 'flamingo' }, shell); }
+catch (e) { shell.error(e.message); throw e; }
+
+const bird = Kit.fit(THREE, G.parrot.scene, 3.4, { axis: 'x' }); Kit.shadows(bird);
+bird.rotation.y = Math.PI; // fly away from camera
+const bMixer = new THREE.AnimationMixer(G.parrot.scene); const flap = bMixer.clipAction(G.parrot.animations[0]); flap.play();
+const tInner = G.timmy.scene; tInner.rotation.y = -Math.PI / 2; Kit.shadows(tInner);
+const rider = Kit.fit(THREE, tInner, 0.95); rider.position.set(0, 0.95, 0.15); rider.rotation.x = -0.15;
+const player = new THREE.Group(); const tilt = new THREE.Group(); player.add(tilt); tilt.add(bird); tilt.add(rider); scene.add(player);
+sun.target = player;
+
+const enemyProtos = [
+  { fit: Kit.fit(THREE, G.stork.scene, 4.2, { axis: 'x' }), clip: G.stork.animations[0] },
+  { fit: Kit.fit(THREE, G.flamingo.scene, 4.2, { axis: 'x' }), clip: G.flamingo.animations[0] },
+];
+for (const p of enemyProtos) p.cy = new THREE.Box3().setFromObject(p.fit).getCenter(new THREE.Vector3()).y;
+
+/* ---------- rings ---------- */
+const ringGeo = new THREE.TorusGeometry(3.4, 0.32, 12, 40);
+const ringM = new THREE.MeshStandardMaterial({ color: 0x00b7ff, emissive: 0x0077ff, emissiveIntensity: 0.9, roughness: 0.3, metalness: 0.3 });
+const goldM = new THREE.MeshStandardMaterial({ color: 0xffc400, emissive: 0xff8a00, emissiveIntensity: 0.8, metalness: 0.6, roughness: 0.25 });
+const doneM = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5 });
+const rings = [], enemies = [], parts = [];
+let path = { x: 0, y: 14, z: -60, n: 0 };
+function spawnRing() {
+  path.z -= Kit.rand(38, 55) + S.speed * 0.4;
+  path.x = THREE.MathUtils.clamp(path.x + Kit.rand(-9, 9), -BX + 3, BX - 3);
+  path.y = THREE.MathUtils.clamp(path.y + Kit.rand(-6, 6), BY0 + 3, BY1 - 3);
+  path.y = Math.max(path.y, hgt(path.x, path.z) + 5);
+  path.n++;
+  const gold = path.n % 7 === 0;
+  const m = new THREE.Mesh(ringGeo, gold ? goldM : ringM); m.position.set(path.x, path.y, path.z);
+  m.scale.setScalar(Math.max(0.72, 1 - S.t / 400)); scene.add(m);
+  rings.push({ m, gold, passed: false, r: 3.3 * m.scale.x });
+  if (Math.random() < Math.min(0.75, 0.25 + S.t / 120)) spawnFlock(path.z + Kit.rand(-25, -12));
+}
+function spawnFlock(z) {
+  const p = Kit.pick(enemyProtos), n = 1 + (Math.random() * Math.min(4, 1 + S.t / 30) | 0);
+  const cross = Math.random() < 0.5; const dir = Math.random() < 0.5 ? 1 : -1;
+  const cy = Kit.rand(BY0 + 2, BY1 - 2);
+  for (let i = 0; i < n; i++) {
+    const e = p.fit.clone(true); const mixer = new THREE.AnimationMixer(e); const a = mixer.clipAction(p.clip); a.play(); a.time = Math.random();
+    let x, y = cy + Kit.rand(-3, 3), vx, vz;
+    if (cross) { x = -dir * (BX + 25 + i * 5); vx = dir * Kit.rand(11, 16); vz = 0; e.rotation.y = dir * Math.PI / 2; }
+    else { x = Kit.rand(-BX, BX); vx = 0; vz = Kit.rand(6, 12); e.rotation.y = 0; }
+    e.position.set(x, y, z - i * 3); scene.add(e);
+    e.position.y -= p.cy;
+    enemies.push({ e, mixer, vx, vz, hit: false, cy: p.cy });
+  }
+}
+function burst(pos, color, n = 14, spd = 6) { for (let i = 0; i < n; i++) { const m = new THREE.Mesh(new THREE.OctahedronGeometry(0.18), new THREE.MeshBasicMaterial({ color, transparent: true })); m.position.copy(pos); scene.add(m); parts.push({ m, v: new THREE.Vector3(Kit.rand(-spd, spd), Kit.rand(-spd, spd), Kit.rand(-spd, spd)), life: 0.7 }); } }
+
+/* ---------- state ---------- */
+let S = { t: 0, speed: 26 };
+const P = { x: 0, y: 14, z: 0, vx: 0, vy: 0, boost: 100, tumble: 0 };
+const pointer = { x: 0, y: 0, t: -10 };
+addEventListener('pointermove', (e) => { pointer.x = (e.clientX / innerWidth) * 2 - 1; pointer.y = -(e.clientY / innerHeight) * 2 + 1; pointer.t = performance.now() / 1000; });
+function reset() {
+  for (const r of rings) scene.remove(r.m); rings.length = 0;
+  for (const e of enemies) scene.remove(e.e); enemies.length = 0;
+  Object.assign(P, { x: 0, y: 14, z: 0, vx: 0, vy: 0, boost: 100, tumble: 0 });
+  S = { t: 0, speed: 26, time: 25, score: 0, combo: 0, rings: 0, boosting: false, over: false };
+  path = { x: 0, y: 14, z: -40, n: 0 };
+  chunks.forEach((c, i) => buildChunk(c, -i * CH + CH / 2 - 20));
+  clouds.forEach((c) => { c.position.z = -Kit.rand(0, 600); });
+  if (shell.state === 'play') for (let i = 0; i < 6; i++) spawnRing();
+  hud();
+}
+reset();
+function hud() {
+  shell.stat('time', 'Time', `<span style="color:${S.time < 6 ? '#ff5b5b' : '#fff'}">${Math.max(0, S.time).toFixed(1)}s</span>`);
+  shell.stat('score', 'Score', S.score);
+  shell.stat('combo', 'Combo', S.combo > 1 ? 'x' + S.combo : '—');
+  shell.stat('r_boost', 'Boost', `<div class="boost"><i style="width:${P.boost}%"></i></div>`);
+}
+
+/* ---------- loop ---------- */
+const clock = new THREE.Clock();
+function frame() { requestAnimationFrame(frame); step(Math.min(clock.getDelta(), 0.05)); }
+window.__dbg = { P, get S() { return S; }, rings, enemies, shell, step: (d) => step(d) };
+function step(dt) {
+  if (shell.paused) dt = 0;
+  const playing = shell.active() && !S.over;
+  S.t += dt;
+
+  // input
+  let ix = 0, iy = 0;
+  if (playing) {
+    ix = (shell.down('KeyD', 'ArrowRight') ? 1 : 0) - (shell.down('KeyA', 'ArrowLeft') ? 1 : 0);
+    iy = (shell.down('KeyW', 'ArrowUp') ? 1 : 0) - (shell.down('KeyS', 'ArrowDown') ? 1 : 0);
+    if (!ix && !iy && performance.now() / 1000 - pointer.t < 3) {
+      const tx = pointer.x * BX, ty = BY0 + (pointer.y * 0.5 + 0.5) * (BY1 - BY0);
+      ix = THREE.MathUtils.clamp((tx - P.x) / 4, -1, 1); iy = THREE.MathUtils.clamp((ty - P.y) / 4, -1, 1);
+    }
+    S.boosting = shell.down('ShiftLeft', 'ShiftRight', 'Space') && P.boost > 1;
+    P.boost = Math.max(0, Math.min(100, P.boost + (S.boosting ? -38 : 9) * dt));
+    S.time -= dt; S.speed = 26 + Math.min(18, S.t * 0.12);
+    if (S.time <= 0) { S.over = true; S.time = 0; hud(); shell.gameOver(S.score, `You flew through ${S.rings} hoops!`); }
+  } else if (shell.state === 'menu') { ix = Math.sin(S.t * 0.7) * 0.5; iy = Math.sin(S.t * 0.5) * 0.4; }
+  const spd = (shell.state === 'menu' ? 20 : S.speed) * (S.boosting ? 1.7 : 1) * (P.tumble > 0 ? 0.6 : 1);
+  P.vx = Kit.damp(P.vx, ix * 17, 5, dt); P.vy = Kit.damp(P.vy, iy * 13, 5, dt);
+  P.x = THREE.MathUtils.clamp(P.x + P.vx * dt, -BX, BX);
+  P.y = THREE.MathUtils.clamp(P.y + P.vy * dt, BY0, BY1);
+  const ground = hgt(P.x, P.z) + 2.2; if (P.y < ground) { P.y = Kit.damp(P.y, ground, 20, dt); P.vy = Math.max(P.vy, 0); }
+  if (!S.over || shell.state !== 'over') P.z -= spd * dt;
+  P.tumble = Math.max(0, P.tumble - dt);
+  player.position.set(P.x, P.y, P.z);
+  tilt.rotation.z = Kit.damp(tilt.rotation.z, -P.vx * 0.045 + (P.tumble > 0 ? Math.sin(P.tumble * 20) * 0.6 : 0), 8, dt);
+  tilt.rotation.x = Kit.damp(tilt.rotation.x, P.vy * 0.03, 8, dt);
+  tilt.rotation.y = Kit.damp(tilt.rotation.y, -P.vx * 0.02, 8, dt);
+  flap.timeScale = 1 + (P.vy > 2 ? 0.8 : 0) + (S.boosting ? 1 : 0); bMixer.update(dt);
+  rider.rotation.z = Math.sin(S.t * 3) * 0.08;
+
+  // terrain recycle
+  for (const c of chunks) if (c.userData.z0 - CH / 2 > P.z + 40) buildChunk(c, c.userData.z0 - CH * NCH);
+  water.position.z = P.z - CH;
+  for (const c of clouds) { if (c.position.z > P.z + 30) { c.position.z -= 600; c.position.x = Kit.rand(-110, 110); } }
+  sun.position.set(P.x - 15, P.y + 40, P.z + 20);
+
+  // rings
+  if (playing) { while (rings.length < 7) spawnRing(); }
+  for (let i = rings.length - 1; i >= 0; i--) {
+    const r = rings[i]; r.m.rotation.z += dt * (r.gold ? 2 : 0.6);
+    if (r.passed) { r.m.scale.multiplyScalar(1 + dt * 3); r.m.material.opacity = Math.max(0, (r.m.material.opacity ?? 1) - dt * 2); }
+    if (!r.passed && playing && P.z < r.m.position.z) {
+      r.passed = true;
+      const d = Math.hypot(P.x - r.m.position.x, P.y - r.m.position.y);
+      if (d < r.r) {
+        S.combo = Math.min(S.combo + 1, 10); S.rings++;
+        const pts = 100 + (S.combo - 1) * 25 + (d < r.r * 0.35 ? 50 : 0); S.score += pts;
+        S.time += r.gold ? 5 : 2; P.boost = Math.min(100, P.boost + 18);
+        if (r.gold) { Kit.sfx.perfect(); shell.toast('GOLD HOOP +5s', '#ffd447'); } else { Kit.sfx.ring(); if (d < r.r * 0.35) shell.toast('BULLSEYE +' + pts, '#7ff7ff'); }
+        burst(r.m.position, r.gold ? 0xffd447 : 0x7ff7ff, 16);
+        r.m.material = doneM.clone();
+      } else { if (S.combo > 2) shell.toast('Combo lost', '#ffb0b0'); S.combo = 0; Kit.sfx.tone(220, 0.2, 'triangle', 0.08, -80); r.m.material = doneM.clone(); r.m.material.color.set(0xff6b6b); }
+    }
+    if (r.m.position.z > P.z + 30) { scene.remove(r.m); rings.splice(i, 1); }
+  }
+  // enemies
+  for (let i = enemies.length - 1; i >= 0; i--) {
+    const e = enemies[i]; e.mixer.update(dt);
+    e.e.position.x += e.vx * dt; e.e.position.z += e.vz * dt;
+    if (!e.hit && playing && P.tumble <= 0) {
+      const dx = e.e.position.x - P.x, dy = e.e.position.y + e.cy - (P.y + 1), dz = e.e.position.z - P.z;
+      if (dx * dx + dy * dy * 1.5 + dz * dz < 4.5) {
+        e.hit = true; P.tumble = 0.9; S.time -= 4; S.combo = 0; Kit.sfx.hit(); shell.flash('#ff7b7b', 0.4); shell.toast('BONK! −4s', '#ff7b7b');
+        burst(new THREE.Vector3(P.x, P.y + 0.5, P.z), 0xffffff, 18, 5); e.vx *= -1.5; e.vz = 25;
+      }
+    }
+    if (e.e.position.z > P.z + 40 || Math.abs(e.e.position.x) > BX + 80) { scene.remove(e.e); enemies.splice(i, 1); }
+  }
+  for (let i = parts.length - 1; i >= 0; i--) { const p = parts[i]; p.life -= dt; p.m.position.addScaledVector(p.v, dt); p.m.material.opacity = p.life / 0.7; if (p.life <= 0) { scene.remove(p.m); parts.splice(i, 1); } }
+
+  // speed lines
+  const lineAlpha = S.boosting ? 0.55 : 0.0;
+  lines.material.opacity = Kit.damp(lines.material.opacity, lineAlpha, 6, dt);
+  for (let i = 0; i < LN; i++) { const l = lineData[i]; l.z += spd * 1.6 * dt; if (l.z > 6) { l.z = -60; l.x = Kit.rand(-14, 14); l.y = Kit.rand(-8, 8); } if (Math.abs(l.x) < 2.5 && Math.abs(l.y) < 2) l.x += 6 * Math.sign(l.x || 1);
+    lp.set([P.x + l.x, P.y + l.y, P.z + l.z, P.x + l.x, P.y + l.y, P.z + l.z - 3 - spd * 0.08], i * 6); }
+  lineG.attributes.position.needsUpdate = true;
+
+  // camera
+  const cx = P.x * 0.75, cy = P.y + 3.2, cz = P.z + 11 - (S.boosting ? 1.5 : 0);
+  camera.position.set(Kit.damp(camera.position.x, cx, 6, dt), Kit.damp(camera.position.y, cy, 6, dt), cz);
+  camera.lookAt(P.x * 0.9, P.y + 0.8, P.z - 12);
+  camera.rotation.z += tilt.rotation.z * 0.25;
+  const fov = 65 + (S.boosting ? 14 : 0); if (Math.abs(camera.fov - fov) > 0.05) { camera.fov = Kit.damp(camera.fov, fov, 4, dt); camera.updateProjectionMatrix(); }
+  if (playing) hud();
+  renderer.render(scene, camera);
+  shell.endFrame();
+}
+shell.ready();
+frame();
+</script>
+</body>
+</html>

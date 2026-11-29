@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Timmy Dash</title>
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;800;900&display=swap" rel="stylesheet">
+<script src="timmy-data.js"></script>
+<script src="kit.js"></script>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const LANE_W = 3.5, SPAWN_Z = -125;
+const shell = Kit.create({
+  id: 'timmy-dash', title: 'Timmy Dash', color: '#ff7a1a',
+  tagline: 'Timmy is late! Sprint down the highway, dodge oncoming Ferraris and grab every rubber duck.',
+  keys: [['A D / ← →', 'Switch lane'], ['W / ↑ / Space', 'Jump — land on cars to stomp!'], ['S / ↓', 'Slide under bars / fast-fall'], ['Swipe', 'Touch controls']],
+  onStart: reset, onSwipe: swipe,
+});
+
+/* ---------- renderer / scene ---------- */
+const renderer = Kit.renderer(THREE, { exposure: 1.05 });
+const scene = new THREE.Scene();
+scene.background = Kit.skyTexture(THREE, [[0, '#2f7fd6'], [0.45, '#8cc8ff'], [0.6, '#d6ecff'], [1, '#d6ecff']]);
+scene.fog = new THREE.Fog(0xd6ecff, 45, 135);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(renderer), 0.04).texture;
+const camera = new THREE.PerspectiveCamera(62, 1, 0.1, 400);
+Kit.onResize(renderer, camera);
+
+scene.add(new THREE.HemisphereLight(0xdff1ff, 0x5a7a3a, 0.7));
+const sun = new THREE.DirectionalLight(0xfff1d6, 2.4);
+sun.position.set(-10, 22, 4); sun.target.position.set(0, 0, -12);
+sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0004;
+Object.assign(sun.shadow.camera, { left: -22, right: 22, top: 40, bottom: -20, near: 1, far: 80 });
+scene.add(sun, sun.target);
+
+/* ---------- textures ---------- */
+function canvasTex(w, h, draw, rx = 1, ry = 1) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry);
+  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = renderer.capabilities.getMaxAnisotropy(); return t;
+}
+const ROAD_LEN = 280;
+const roadTex = canvasTex(256, 256, (g, w, h) => {
+  g.fillStyle = '#41434c'; g.fillRect(0, 0, w, h);
+  for (let i = 0; i < 2500; i++) { const v = Math.random() * 60 + 40; g.fillStyle = `rgba(${v},${v},${v + 8},.35)`; g.fillRect(Math.random() * w, Math.random() * h, 2, 2); }
+  g.fillStyle = '#f4f4f4'; g.fillRect(4, 0, 7, h); g.fillRect(w - 11, 0, 7, h);
+  g.fillStyle = '#ffd23f'; [w / 3, 2 * w / 3].forEach((x) => g.fillRect(x - 3, 0, 6, h / 2));
+}, 1, ROAD_LEN / 10);
+const grassTex = canvasTex(128, 128, (g, w, h) => {
+  g.fillStyle = '#67b34a'; g.fillRect(0, 0, w, h); g.fillStyle = '#5ea543'; g.fillRect(0, 0, w, h / 2);
+  for (let i = 0; i < 900; i++) { g.fillStyle = Math.random() < .5 ? 'rgba(40,90,20,.25)' : 'rgba(170,230,110,.2)'; g.fillRect(Math.random() * w, Math.random() * h, 2, 3); }
+}, 20, ROAD_LEN / 12);
+const curbTex = canvasTex(64, 64, (g, w, h) => { g.fillStyle = '#e8463b'; g.fillRect(0, 0, w, h); g.fillStyle = '#fff'; g.fillRect(0, 0, w, h / 2); }, 1, ROAD_LEN / 2);
+const stripeTex = (a, b) => canvasTex(128, 32, (g, w, h) => { g.fillStyle = a; g.fillRect(0, 0, w, h); g.fillStyle = b; for (let x = -32; x < w; x += 32) { g.beginPath(); g.moveTo(x, h); g.lineTo(x + 16, 0); g.lineTo(x + 32, 0); g.lineTo(x + 16, h); g.fill(); } });
+
+/* ---------- ground ---------- */
+const road = new THREE.Mesh(new THREE.PlaneGeometry(LANE_W * 3 + 0.5, ROAD_LEN), new THREE.MeshStandardMaterial({ map: roadTex, roughness: 0.9 }));
+road.rotation.x = -Math.PI / 2; road.position.set(0, 0, 20 - ROAD_LEN / 2); road.receiveShadow = true; scene.add(road);
+const grass = new THREE.Mesh(new THREE.PlaneGeometry(240, ROAD_LEN), new THREE.MeshStandardMaterial({ map: grassTex, roughness: 1 }));
+grass.rotation.x = -Math.PI / 2; grass.position.set(0, -0.02, road.position.z); grass.receiveShadow = true; scene.add(grass);
+for (const s of [-1, 1]) {
+  const curb = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.25, ROAD_LEN), new THREE.MeshStandardMaterial({ map: curbTex }));
+  curb.position.set(s * (LANE_W * 1.5 + 0.5), 0.12, road.position.z); curb.receiveShadow = true; scene.add(curb);
+}
+const scrollTex = [roadTex, grassTex, curbTex];
+
+/* ---------- scenery: trees + lamps (recycled) ---------- */
+const props = [];
+const trunkG = new THREE.CylinderGeometry(0.25, 0.35, 2, 6), leafG = new THREE.IcosahedronGeometry(1.6, 0);
+const trunkM = new THREE.MeshStandardMaterial({ color: 0x7a5034, flatShading: true });
+const leafMs = [0x3f9b3a, 0x2f8a46, 0x6cbf3d, 0x8ac34a].map((c) => new THREE.MeshStandardMaterial({ color: c, flatShading: true }));
+for (let i = 0; i < 46; i++) {
+  const t = new THREE.Group();
+  const tr = new THREE.Mesh(trunkG, trunkM); tr.position.y = 1; t.add(tr);
+  const n = 1 + (Math.random() * 2 | 0);
+  for (let k = 0; k < n; k++) { const l = new THREE.Mesh(leafG, Kit.pick(leafMs)); l.position.set(Kit.rand(-.4, .4), 2.6 + k * 1.1, Kit.rand(-.4, .4)); l.scale.setScalar(1 - k * 0.25); l.rotation.set(Math.random(), Math.random(), 0); t.add(l); }
+  t.scale.setScalar(Kit.rand(0.8, 1.6));
+  const side = i % 2 ? 1 : -1;
+  t.position.set(side * Kit.rand(9, 30), 0, -i * (ROAD_LEN / 46) + 15);
+  Kit.shadows(t); props.push(t); scene.add(t);
+}
+const poleM = new THREE.MeshStandardMaterial({ color: 0x9aa3ad, metalness: 0.6, roughness: 0.4 });
+const bulbM = new THREE.MeshStandardMaterial({ color: 0xfff6c8, emissive: 0xfff2a0, emissiveIntensity: 1 });
+for (let i = 0; i < 14; i++) {
+  const side = i % 2 ? 1 : -1, g = new THREE.Group();
+  const p = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 6, 8), poleM); p.position.y = 3; g.add(p);
+  const arm = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.1, 0.1), poleM); arm.position.set(-side * 0.75, 6, 0); g.add(arm);
+  const b = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.15, 0.3), bulbM); b.position.set(-side * 1.4, 5.9, 0); g.add(b);
+  g.position.set(side * 6.4, 0, -i * 20); Kit.shadows(g); props.push(g); scene.add(g);
+}
+
+/* ---------- particles ---------- */
+const parts = [];
+const partG = new THREE.IcosahedronGeometry(0.12, 0);
+function burst(pos, color, n = 10, spd = 5, up = 4) {
+  for (let i = 0; i < n; i++) {
+    const m = new THREE.Mesh(partG, new THREE.MeshBasicMaterial({ color, transparent: true }));
+    m.position.copy(pos); scene.add(m);
+    parts.push({ m, v: new THREE.Vector3(Kit.rand(-spd, spd), Kit.rand(0, up) + 1, Kit.rand(-spd, spd)), life: Kit.rand(0.4, 0.8), max: 0.8 });
+  }
+}
+
+/* ---------- models ---------- */
+const loader = new GLTFLoader();
+const draco = new DRACOLoader(); draco.setDecoderPath(Kit.DRACO); loader.setDRACOLoader(draco);
+let G;
+try { G = await Kit.loadModels(loader, { timmy: 'timmy', car: 'ferrari', duck: 'duck', horse: 'horse', flamingo: 'flamingo' }, shell); }
+catch (e) { shell.error(e.message); throw e; }
+
+// Timmy: faces -X in the file, turn him to run away from camera (-Z)
+const tInner = G.timmy.scene; tInner.rotation.y = -Math.PI / 2;
+Kit.shadows(tInner);
+const timmyFit = Kit.fit(THREE, tInner, 1.8);
+const tPivot = new THREE.Group(); tPivot.add(timmyFit);
+const timmy = new THREE.Group(); timmy.add(tPivot); scene.add(timmy);
+
+// Ferrari prototype with paint jobs
+const carProto = G.car.scene; Kit.shadows(carProto);
+const paints = [0xd81e1e, 0x1e6bd8, 0xffc21a, 0x1fbf5b, 0xf5f5f5, 0x8b2be2, 0xff6a00, 0x111111].map((c) =>
+  new THREE.MeshPhysicalMaterial({ color: c, metalness: 0.9, roughness: 0.35, clearcoat: 1, clearcoatRoughness: 0.03 }));
+const glassM = new THREE.MeshPhysicalMaterial({ color: 0x223344, metalness: 0.2, roughness: 0.05, transparent: true, opacity: 0.6 });
+const carFit = Kit.fit(THREE, carProto, 4.4, { axis: 'z' });
+
+const duckFit = Kit.fit(THREE, G.duck.scene, 0.8); Kit.shadows(duckFit);
+
+const horseFit = Kit.fit(THREE, G.horse.scene, 2.6); Kit.shadows(horseFit);
+const flamFit = Kit.fit(THREE, G.flamingo.scene, 2.2, { axis: 'x' });
+
+/* ---------- horses racing alongside ---------- */
+const horses = [];
+for (let i = 0; i < 6; i++) {
+  const h = horseFit.clone(true);
+  const side = i % 2 ? 1 : -1;
+  h.position.set(side * Kit.rand(13, 24), 0, Kit.rand(-90, -10)); h.rotation.y = Math.PI;
+  const mixer = new THREE.AnimationMixer(h); const a = mixer.clipAction(G.horse.animations[0]); a.play(); a.time = Math.random();
+  horses.push({ h, mixer, pace: Kit.rand(0.85, 1.1) }); scene.add(h);
+}
+/* ---------- flamingo flyovers ---------- */
+const flocks = [];
+function spawnFlock() {
+  const n = 3 + (Math.random() * 3 | 0), cx = Kit.rand(-25, 25), y = Kit.rand(9, 16);
+  for (let i = 0; i < n; i++) {
+    const f = flamFit.clone(true);
+    const off = i - (n - 1) / 2;
+    f.position.set(cx + off * 3.2, y + Math.abs(off) * 0.6, -170 - Math.abs(off) * 4);
+    const mixer = new THREE.AnimationMixer(f); const a = mixer.clipAction(G.flamingo.animations[0]); a.play(); a.time = Math.random();
+    scene.add(f); flocks.push({ f, mixer });
+  }
+}
+
+/* ---------- obstacles ---------- */
+const hurdleM = new THREE.MeshStandardMaterial({ map: stripeTex('#ffffff', '#e53935') });
+const barM = new THREE.MeshStandardMaterial({ map: stripeTex('#ffd21f', '#1b1b1b') });
+const postM = new THREE.MeshStandardMaterial({ color: 0x777f8a, metalness: 0.5, roughness: 0.5 });
+const objs = [];
+const laneX = (l) => (l - 1) * LANE_W;
+
+function addCar(lane, z) {
+  const c = carFit.clone(true);
+  const paint = Kit.pick(paints);
+  c.traverse((o) => {
+    if (!o.isMesh) return;
+    if (o.name === 'body' || (o.material && /body|paint/i.test(o.material.name))) o.material = paint;
+    else if (o.name === 'glass' || (o.material && /glass/i.test(o.material.name))) o.material = glassM;
+  });
+  const wheels = ['wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr'].map((n) => c.getObjectByName(n)).filter(Boolean);
+  c.position.set(laneX(lane), 0, z); scene.add(c);
+  objs.push({ type: 'car', mesh: c, x: laneX(lane), z, hw: 1.0, hd: 2.15, top: 1.2, cs: Kit.rand(9, 15), wheels, honked: false });
+}
+function addHurdle(lane, z) {
+  const g = new THREE.Group();
+  const board = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.4, 0.14), hurdleM); board.position.y = 0.72; g.add(board);
+  for (const s of [-1, 1]) { const p = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.92, 0.12), postM); p.position.set(s * 1.3, 0.46, 0); g.add(p); const f = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.08, 0.7), postM); f.position.set(s * 1.3, 0.04, 0); g.add(f); }
+  Kit.shadows(g); g.position.set(laneX(lane), 0, z); scene.add(g);
+  objs.push({ type: 'hurdle', mesh: g, x: laneX(lane), z, hw: 1.4, hd: 0.25, top: 0.88 });
+}
+function addBar(lane, z) {
+  const g = new THREE.Group();
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(3.3, 0.55, 0.3), barM); bar.position.y = 1.45; g.add(bar);
+  for (const s of [-1, 1]) { const p = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.9, 0.16), postM); p.position.set(s * 1.62, 1.45, 0); g.add(p); }
+  Kit.shadows(g); g.position.set(laneX(lane), 0, z); scene.add(g);
+  objs.push({ type: 'bar', mesh: g, x: laneX(lane), z, hw: 1.6, hd: 0.25, bottom: 1.17 });
+}
+function addDuck(lane, z, y = 0.15) {
+  const d = duckFit.clone(true); d.position.set(laneX(lane), y, z); d.rotation.y = Math.PI; scene.add(d);
+  objs.push({ type: 'duck', mesh: d, x: laneX(lane), z, y });
+}
+function duckLine(lane, z, n = 5, arc = false) { for (let i = 0; i < n; i++) addDuck(lane, z - i * 2.4, arc ? 0.15 + Math.sin((i / (n - 1)) * Math.PI) * 2.0 : 0.15); }
+
+const patterns = [
+  (z) => { const l = Math.random() * 3 | 0; addCar(l, z); duckLine((l + 1 + (Math.random() * 2 | 0)) % 3, z - 2); },
+  (z) => { const free = Math.random() * 3 | 0; for (let l = 0; l < 3; l++) if (l !== free) addCar(l, z - (l * 3)); duckLine(free, z); },
+  (z) => { for (let l = 0; l < 3; l++) addHurdle(l, z); duckLine(Math.random() * 3 | 0, z + 4.8, 5, true); },
+  (z) => { for (let l = 0; l < 3; l++) addBar(l, z); duckLine(Math.random() * 3 | 0, z + 6, 3); },
+  (z) => { const o = [0, 1, 2].sort(() => Math.random() - 0.5); addCar(o[0], z); addHurdle(o[1], z); addBar(o[2], z); duckLine(o[1], z + 4.8, 5, true); },
+  (z) => { const l = Math.random() * 3 | 0; addHurdle(l, z); addHurdle((l + 1) % 3, z - 12); addBar((l + 2) % 3, z - 6); duckLine((l + 1) % 3, z + 2, 6); },
+  (z) => { for (let i = 0; i < 9; i++) addDuck(Math.round(1 + Math.sin(i * 0.7)), z - i * 2.4); },
+];
+
+/* ---------- state ---------- */
+let S;
+function reset() {
+  for (const o of objs) scene.remove(o.mesh); objs.length = 0;
+  S = { speed: 16, dist: 0, ducks: 0, stomps: 0, lane: 1, x: 0, y: 0, vy: 0, slide: 0, alive: true, nextSpawn: 45, sinceSpawn: 0,
+    phase: 0, sq: 1, sqv: 0, jumpBuf: 0, shake: 0, crash: null, flockT: 6 };
+  timmy.position.set(0, 0, 0); tPivot.rotation.set(0, 0, 0); tPivot.position.set(0, 0, 0); tPivot.scale.set(1, 1, 1);
+  updateHud();
+}
+reset(); S.speed = 9; // attract mode
+function updateHud() {
+  shell.stat('score', 'Score', score());
+  shell.stat('ducks', 'Ducks', '🦆 ' + S.ducks);
+  shell.stat('r_best', 'Best', Kit.store.get('best_timmy-dash', 0));
+}
+function score() { return Math.floor(S.dist / 3) + S.ducks * 10 + S.stomps * 25; }
+
+function swipe(d) { if (d === 'left') move(-1); if (d === 'right') move(1); if (d === 'up' || d === 'tap') jump(); if (d === 'down') down(); }
+function move(d) { if (!S.alive) return; const n = Math.max(0, Math.min(2, S.lane + d)); if (n !== S.lane) { S.lane = n; Kit.sfx.whoosh(); } }
+function jump() { if (!S.alive) return; if (S.y <= 0.001) { S.vy = 11.5; S.slide = 0; S.sqv = 4; Kit.sfx.jump(); } else S.jumpBuf = 0.15; }
+function down() { if (!S.alive) return; if (S.y > 0.05) { S.vy = -24; S.slideQueued = true; } else { S.slide = 0.75; Kit.sfx.whoosh(); } }
+
+function crash(o) {
+  S.alive = false; Kit.sfx.hit(); Kit.sfx.boom(); shell.flash('#ff3b30', 0.45); S.shake = 0.6;
+  S.crash = { vy: 9, vz: 9, spin: Kit.rand(6, 10) };
+  burst(timmy.position.clone().add(new THREE.Vector3(0, 1, 0)), 0xffffff, 16, 6, 6);
+  shell.gameOver(score(), o.type === 'car' ? 'Timmy got honked into orbit 🚗💨' : o.type === 'bar' ? 'Timmy forgot to duck 🙃' : 'Timmy tripped over a hurdle 🤕');
+}
+
+/* ---------- loop ---------- */
+const clock = new THREE.Clock();
+const tmp = new THREE.Vector3();
+function frame() {
+  requestAnimationFrame(frame);
+  step(Math.min(clock.getDelta(), 0.05));
+}
+window.__dbg = { get S() { return S; }, objs, shell, step: (dt) => step(dt), scene, camera };
+function step(dt) {
+  const playing = shell.active();
+  if (shell.paused) dt = 0;
+
+  if (playing && S.alive) {
+    if (shell.hit('KeyA', 'ArrowLeft')) move(-1);
+    if (shell.hit('KeyD', 'ArrowRight')) move(1);
+    if (shell.hit('KeyW', 'ArrowUp', 'Space')) jump();
+    if (shell.hit('KeyS', 'ArrowDown')) down();
+    S.speed = Math.min(42, 16 + S.dist * 0.011);
+  }
+  const worldSpeed = S.alive ? S.speed : Kit.damp(S.speed, 0, 3, dt);
+  if (!S.alive) S.speed = worldSpeed;
+  const dz = worldSpeed * dt;
+  if (shell.state === 'play' && S.alive) S.dist += dz;
+
+  // scroll ground
+  for (const t of scrollTex) t.offset.y += dz / (ROAD_LEN / t.repeat.y);
+  for (const p of props) { p.position.z += dz; if (p.position.z > 20) p.position.z -= ROAD_LEN - 10; }
+
+  // horses
+  for (const h of horses) {
+    h.mixer.timeScale = 0.6 + worldSpeed / 22; h.mixer.update(dt);
+    h.h.position.z += (worldSpeed - worldSpeed * h.pace) * dt + (S.alive ? 0 : dz * 0.2);
+    if (h.h.position.z > 25) h.h.position.z = -110; if (h.h.position.z < -115) h.h.position.z = 20;
+  }
+  // flamingos
+  S.flockT -= dt; if (S.flockT < 0) { spawnFlock(); S.flockT = Kit.rand(9, 16); }
+  for (let i = flocks.length - 1; i >= 0; i--) {
+    const f = flocks[i]; f.mixer.update(dt); f.f.position.z += (worldSpeed + 12) * dt;
+    if (f.f.position.z > 30) { scene.remove(f.f); flocks.splice(i, 1); }
+  }
+
+  // spawn patterns
+  if (shell.state === 'play' && S.alive) {
+    S.sinceSpawn += dz;
+    if (S.sinceSpawn > S.nextSpawn) {
+      S.sinceSpawn = 0; S.nextSpawn = Math.max(20, 32 - S.speed * 0.25) + Kit.rand(0, 8);
+      Kit.pick(patterns)(SPAWN_Z);
+    }
+  }
+
+  // player physics
+  if (S.alive) {
+    S.x = Kit.damp(S.x, laneX(S.lane), 14, dt);
+    const wasAir = S.y > 0;
+    S.vy -= 34 * dt; S.y += S.vy * dt;
+    if (S.y <= 0) {
+      S.y = 0;
+      if (wasAir && S.vy < -2) { S.sqv = -5; Kit.sfx.land(); burst(new THREE.Vector3(S.x, 0.1, 0), 0xcfcfcf, 5, 2, 1.5);
+        if (S.slideQueued) { S.slide = 0.75; S.slideQueued = false; }
+        if (S.jumpBuf > 0) { S.jumpBuf = 0; jump(); } }
+      S.vy = 0;
+    }
+    S.jumpBuf -= dt; S.slide = Math.max(0, S.slide - dt);
+    S.phase += dt * (6 + worldSpeed * 0.32);
+    // squash spring
+    S.sqv += (1 - S.sq) * 220 * dt; S.sqv *= Math.exp(-12 * dt); S.sq += S.sqv * dt;
+    const grounded = S.y === 0;
+    const bob = grounded && !S.slide ? Math.abs(Math.sin(S.phase)) * 0.2 : 0;
+    timmy.position.set(S.x, S.y + bob, 0);
+    const slideAmt = S.slide > 0 ? 1 : 0;
+    tPivot.rotation.x = Kit.damp(tPivot.rotation.x, slideAmt ? -1.35 : grounded ? -0.18 : -0.05 + S.vy * 0.01, 18, dt);
+    tPivot.position.y = Kit.damp(tPivot.position.y, slideAmt ? 0.28 : 0, 18, dt);
+    tPivot.rotation.z = (laneX(S.lane) - S.x) * -0.09 + (grounded && !slideAmt ? Math.sin(S.phase) * 0.09 : 0);
+    tPivot.rotation.y = grounded && !slideAmt ? Math.sin(S.phase) * 0.12 : 0;
+    tPivot.scale.set(1 / Math.sqrt(S.sq), S.sq, 1 / Math.sqrt(S.sq));
+  } else if (S.crash) {
+    S.crash.vy -= 25 * dt; timmy.position.y = Math.max(0, timmy.position.y + S.crash.vy * dt);
+    timmy.position.z += S.crash.vz * dt; S.crash.vz *= Math.exp(-1.2 * dt);
+    if (timmy.position.y > 0) { tPivot.rotation.x += S.crash.spin * dt; tPivot.rotation.z += S.crash.spin * 0.4 * dt; }
+    else { tPivot.rotation.x = Kit.damp(tPivot.rotation.x, Math.PI / 2, 8, dt); S.crash.vz *= 0.9; }
+  }
+
+  // obstacles
+  const top = S.y + (S.slide > 0 ? 0.75 : 1.75);
+  for (let i = objs.length - 1; i >= 0; i--) {
+    const o = objs[i];
+    let v = worldSpeed;
+    if (o.type === 'car') {
+      const t = THREE.MathUtils.smoothstep(o.z, -75, -45);
+      v += o.cs * t * (S.alive ? 1 : 0.3);
+      for (const w of o.wheels) w.rotation.x -= (v * dt) / 0.34;
+      if (!o.honked && o.z > -45 && Math.abs(o.x - S.x) < 2 && S.alive) { o.honked = true; Kit.sfx.tone(370, 0.25, 'sawtooth', 0.05); Kit.sfx.tone(466, 0.25, 'sawtooth', 0.04); }
+    }
+    o.z += v * dt; o.mesh.position.z = o.z;
+    if (o.type === 'duck') { o.mesh.rotation.y += dt * 3; o.mesh.position.y = o.y + Math.sin(performance.now() / 200 + o.z) * 0.12; }
+    if (o.z > 18) { scene.remove(o.mesh); objs.splice(i, 1); continue; }
+    if (!S.alive || shell.state !== 'play') continue;
+    if (o.type === 'duck') {
+      if (Math.abs(o.z) < 1 && Math.abs(o.x - S.x) < 1.1 && Math.abs(o.mesh.position.y + 0.4 - (S.y + 0.9)) < 1.4) {
+        S.ducks++; Kit.sfx.coin(); burst(o.mesh.position.clone().setY(o.mesh.position.y + .4), 0xffd400, 8, 3, 3);
+        scene.remove(o.mesh); objs.splice(i, 1);
+      }
+      continue;
+    }
+    if (Math.abs(o.z) < o.hd + 0.3 && Math.abs(o.x - S.x) < o.hw + 0.35) {
+      if (o.type === 'car') {
+        if (o.stomped) continue;
+        if (S.y >= o.top - 0.4) { if (S.vy <= 0) { o.stomped = true; S.vy = 13; S.y = Math.max(S.y, o.top); S.stomps++; S.sqv = -6; Kit.sfx.pop(); Kit.sfx.jump(); shell.toast('STOMP! +25', '#ffd23f'); burst(new THREE.Vector3(o.x, 1.3, 0), 0xffffff, 8, 3, 3); } }
+        else crash(o);
+      } else if (o.type === 'hurdle') { if (S.y < o.top) crash(o); }
+      else if (o.type === 'bar') { if (top > o.bottom) crash(o); }
+    }
+  }
+
+  // particles
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i]; p.life -= dt; p.v.y -= 12 * dt; p.m.position.addScaledVector(p.v, dt); p.m.position.z += dz;
+    p.m.material.opacity = Math.max(0, p.life / p.max); p.m.scale.setScalar(Math.max(0.01, p.life / p.max));
+    if (p.life <= 0) { scene.remove(p.m); p.m.material.dispose(); parts.splice(i, 1); }
+  }
+
+  // camera
+  S.shake = Math.max(0, S.shake - dt);
+  const sh = S.shake * 0.5;
+  camera.position.set(Kit.damp(camera.position.x, S.x * 0.55, 6, dt) + Kit.rand(-sh, sh), 3.7 + (S.alive ? S.y * 0.35 : 1) + Kit.rand(-sh, sh), 7.6);
+  tmp.set(S.x * 0.7, 1.3 + S.y * 0.2, -7); camera.lookAt(tmp);
+  const fov = 60 + (worldSpeed - 16) * 0.45;
+  if (Math.abs(camera.fov - fov) > 0.05) { camera.fov = Kit.damp(camera.fov, fov, 3, dt); camera.updateProjectionMatrix(); }
+
+  if (shell.state === 'play') updateHud();
+  renderer.render(scene, camera);
+  shell.endFrame();
+}
+shell.ready();
+frame();
+</script>
+</body>
+</html>

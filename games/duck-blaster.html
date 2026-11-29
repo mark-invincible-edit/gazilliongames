@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Duck Blaster</title>
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;800;900&display=swap" rel="stylesheet">
+<script src="timmy-data.js"></script>
+<script src="kit.js"></script>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+#xhair{position:fixed;left:50%;top:50%;width:26px;height:26px;transform:translate(-50%,-50%);pointer-events:none;z-index:9}
+#xhair:before,#xhair:after{content:'';position:absolute;background:#fff;box-shadow:0 0 3px #000}
+#xhair:before{left:12px;top:2px;width:2px;height:22px}#xhair:after{top:12px;left:2px;height:2px;width:22px}
+#xhair.hit:before,#xhair.hit:after{background:#ff3b3b}
+#hint{position:fixed;left:50%;bottom:18%;transform:translateX(-50%);background:rgba(0,0,0,.55);padding:10px 18px;border-radius:12px;font-weight:800;z-index:9;pointer-events:none;display:none}
+</style>
+</head>
+<body>
+<div id="xhair"></div><div id="hint">Click to aim</div>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { Octree } from 'three/addons/math/Octree.js';
+import { Capsule } from 'three/addons/math/Capsule.js';
+import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+
+const ROUND = 60, GRAVITY = 30, STEPS = 5;
+const shell = Kit.create({
+  id: 'duck-blaster', title: 'Duck Blaster', color: '#f59e0b',
+  tagline: 'Timmy targets are popping up all over the training grounds. Launch rubber ducks at them before the 60-second round ends! Headshots and robot runners score big.',
+  keys: [['Mouse', 'Look'], ['Click (hold)', 'Launch ducks'], ['WASD', 'Move'], ['Space', 'Jump'], ['Gold Timmy', '+5 seconds']],
+  onStart: () => { reset(); lock(); }, onResume: () => lock(), overDelay: 1200,
+});
+
+const renderer = Kit.renderer(THREE, { exposure: 1.0 });
+const scene = new THREE.Scene();
+scene.background = Kit.skyTexture(THREE, [[0, '#4a90d9'], [0.5, '#88ccee'], [1, '#cfeaf7']]);
+scene.fog = new THREE.Fog(0x88ccee, 0, 60);
+const camera = new THREE.PerspectiveCamera(72, 1, 0.05, 200); camera.rotation.order = 'YXZ';
+scene.add(camera);
+Kit.onResize(renderer, camera);
+scene.add(new THREE.HemisphereLight(0x8dc1de, 0x00668d, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 2.6); sun.position.set(-5, 25, -1); sun.castShadow = true;
+Object.assign(sun.shadow.camera, { near: 0.01, far: 500, right: 30, left: -30, top: 30, bottom: -30 }); sun.shadow.mapSize.set(2048, 2048); sun.shadow.radius = 4; sun.shadow.bias = -0.00006;
+scene.add(sun);
+
+const loader = new GLTFLoader();
+let G;
+try { G = await Kit.loadModels(loader, { world: 'world', timmy: 'timmy', duck: 'duck', xbot: 'xbot' }, shell); }
+catch (e) { shell.error(e.message); throw e; }
+
+/* ---------- world ---------- */
+scene.add(G.world.scene);
+const octree = new Octree(); octree.fromGraphNode(G.world.scene);
+G.world.scene.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; if (o.material.map) o.material.map.anisotropy = 4; } });
+
+/* ---------- player ---------- */
+const player = new Capsule(new THREE.Vector3(0, 0.35, 0), new THREE.Vector3(0, 1.2, 0), 0.35);
+const pVel = new THREE.Vector3(), pDir = new THREE.Vector3();
+let onFloor = false;
+function playerCollisions() {
+  const r = octree.capsuleIntersect(player); onFloor = false;
+  if (r) { onFloor = r.normal.y > 0; if (!onFloor) pVel.addScaledVector(r.normal, -r.normal.dot(pVel)); if (r.depth >= 1e-10) player.translate(r.normal.multiplyScalar(r.depth)); }
+}
+function updatePlayer(dt) {
+  let damping = Math.exp(-4 * dt) - 1;
+  if (!onFloor) { pVel.y -= GRAVITY * dt; damping *= 0.1; }
+  pVel.addScaledVector(pVel, damping);
+  player.translate(pVel.clone().multiplyScalar(dt));
+  playerCollisions();
+  camera.position.copy(player.end);
+}
+const fwdV = () => { camera.getWorldDirection(pDir); pDir.y = 0; return pDir.normalize(); };
+const sideV = () => { camera.getWorldDirection(pDir); pDir.y = 0; pDir.normalize(); return pDir.cross(camera.up); };
+function controls(dt) {
+  const s = dt * (onFloor ? 25 : 8);
+  if (shell.down('KeyW', 'ArrowUp')) pVel.add(fwdV().multiplyScalar(s));
+  if (shell.down('KeyS', 'ArrowDown')) pVel.add(fwdV().multiplyScalar(-s));
+  if (shell.down('KeyA', 'ArrowLeft')) pVel.add(sideV().multiplyScalar(-s));
+  if (shell.down('KeyD', 'ArrowRight')) pVel.add(sideV().multiplyScalar(s));
+  if (onFloor && shell.down('Space')) pVel.y = 11;
+}
+
+/* ---------- ducks (projectiles) ---------- */
+const duckProto = Kit.fit(THREE, G.duck.scene, 0.38); Kit.shadows(duckProto);
+const DR = 0.2, NDUCK = 40; const ducks = []; let duckI = 0;
+for (let i = 0; i < NDUCK; i++) { const m = duckProto.clone(true); m.visible = false; scene.add(m); ducks.push({ m, c: new THREE.Sphere(new THREE.Vector3(0, -100, 0), DR), v: new THREE.Vector3(), live: false, hitSomething: false, spin: new THREE.Vector3() }); }
+// held duck in view
+const held = duckProto.clone(true); held.scale.setScalar(0.36); held.position.set(0.3, -0.26, -0.6); held.rotation.y = Math.PI * 0.9; held.traverse((o) => { o.castShadow = false; }); camera.add(held);
+let fireCd = 0, mouseDown = false, recoil = 0;
+function fire() {
+  const d = ducks[duckI++ % NDUCK];
+  camera.getWorldDirection(pDir);
+  d.c.center.copy(player.end).addScaledVector(pDir, player.radius * 1.6); d.c.center.y -= 0.1;
+  d.v.copy(pDir).multiplyScalar(50); d.v.addScaledVector(pVel, 1.5);
+  d.live = true; d.m.visible = true; d.hitSomething = false; d.counted = false; d.bounced = false; d.spin.set(Kit.rand(-8, 8), Kit.rand(-8, 8), 0);
+  d.m.quaternion.copy(camera.quaternion); S.shots++;
+  recoil = 1; Kit.sfx.shoot(); Kit.sfx.tone(900, 0.06, 'square', 0.05, 500);
+}
+function updateDucks(dt) {
+  for (const d of ducks) {
+    if (!d.live) continue;
+    d.c.center.addScaledVector(d.v, dt);
+    const r = octree.sphereIntersect(d.c);
+    if (r) { d.v.addScaledVector(r.normal, -r.normal.dot(d.v) * 1.5); d.c.center.add(r.normal.multiplyScalar(r.depth)); d.bounced = true; if (d.v.length() > 6) Kit.sfx.tone(Kit.rand(500, 900), 0.05, 'sine', 0.05); }
+    else d.v.y -= (d.bounced ? GRAVITY : 12) * dt;
+    d.v.addScaledVector(d.v, Math.exp(-0.6 * dt) - 1);
+    d.m.position.copy(d.c.center).y -= 0.18; d.m.rotation.x += d.spin.x * dt * 0.2; d.m.rotation.y += d.spin.y * dt * 0.2;
+    // hit targets
+    for (const t of targets) { if (t.dead || t.rise < 0.5) continue; const hit = hitTarget(t, d.c.center); if (hit) { killTarget(t, d, hit); d.hitSomething = true; } }
+    for (const b of bots) { if (b.dead) continue; const p = b.m.position; const dx = d.c.center.x - p.x, dz = d.c.center.z - p.z, dy = d.c.center.y - p.y; if (dx * dx + dz * dz < 0.5 * 0.5 && dy > 0 && dy < 1.8) { killBot(b, d); d.hitSomething = true; } }
+    if (d.c.center.y < -20) { d.live = false; d.m.visible = false; }
+  }
+}
+
+/* ---------- targets ---------- */
+const tInner = G.timmy.scene; tInner.rotation.y = Math.PI / 2; Kit.shadows(tInner);
+const TH = 1.75; const timmyProto = Kit.fit(THREE, tInner, TH);
+const goldM = new THREE.MeshStandardMaterial({ color: 0xffc83d, metalness: 1, roughness: 0.25, emissive: 0x553300 });
+const redM = new THREE.MeshStandardMaterial({ color: 0xff5252, roughness: 0.5 });
+const targets = [], bots = [], parts = [];
+const ray = new THREE.Ray(); const down = new THREE.Vector3(0, -1, 0);
+function groundAt(x, z, from = 12) { ray.origin.set(x, from, z); ray.direction.copy(down); const r = octree.rayIntersect(ray); if (!r) return null; const n = r.triangle.getNormal(new THREE.Vector3()); return { y: r.position.y, ok: Math.abs(n.y) > 0.85 }; }
+function spawnTarget() {
+  for (let tries = 0; tries < 30; tries++) {
+    const x = Kit.rand(-14, 18), z = Kit.rand(-13, 19);
+    const g = groundAt(x, z); if (!g || !g.ok || g.y > 6) continue;
+    if (Math.hypot(x - player.end.x, z - player.end.z) < 5) continue;
+    if (targets.some((t) => !t.dead && Math.hypot(t.x - x, t.z - z) < 2.5)) continue;
+    // must have head-room (no ceiling)
+    ray.origin.set(x, g.y + 0.3, z); ray.direction.set(0, 1, 0); const up = octree.rayIntersect(ray); if (up && up.distance < 2.2) continue;
+    const gold = Math.random() < 0.1, red = !gold && Math.random() < 0.25;
+    const m = timmyProto.clone(true); if (gold || red) m.traverse((o) => { if (o.isMesh) o.material = gold ? goldM : redM; });
+    m.position.set(x, g.y, z); m.rotation.y = Math.atan2(player.end.x - x, player.end.z - z); m.scale.setScalar(0.01); scene.add(m);
+    targets.push({ m, x, z, y: g.y, rise: 0, life: gold ? 3.2 : Kit.rand(4, 6.5) - Math.min(2, S.t / 30), dead: false, gold, red, v: new THREE.Vector3(), spin: 0, strafe: red ? Kit.rand(1.5, 2.5) * (Math.random() < .5 ? -1 : 1) : 0, ph: 0 });
+    burst(new THREE.Vector3(x, g.y + 0.1, z), gold ? 0xffd34d : 0xffffff, 8, 2);
+    return;
+  }
+}
+const _v = new THREE.Vector3(), _a = new THREE.Vector3(), _b = new THREE.Vector3(), _seg = new THREE.Line3();
+function hitTarget(t, p) {
+  const m = t.m; const base = m.position, s = m.scale.y;
+  // body: vertical capsule
+  _a.set(base.x, base.y + 0.1 * s, base.z); _b.set(base.x, base.y + TH * s, base.z); _seg.set(_a, _b); _seg.closestPointToPoint(p, true, _v);
+  if (_v.distanceTo(p) < 0.32 + DR) return p.y > base.y + (TH - 0.55) * s ? 'head' : 'body';
+  // arms: horizontal segment across shoulders
+  const ax = Math.cos(m.rotation.y), az = -Math.sin(m.rotation.y);
+  _a.set(base.x - ax * 1.0 * s, base.y + 0.95 * s, base.z - az * 1.0 * s); _b.set(base.x + ax * 1.0 * s, base.y + 0.95 * s, base.z + az * 1.0 * s); _seg.set(_a, _b); _seg.closestPointToPoint(p, true, _v);
+  if (_v.distanceTo(p) < 0.12 + DR) return 'arm';
+  return null;
+}
+function killTarget(t, d, where) {
+  t.dead = true; t.v.copy(d.v).multiplyScalar(0.35); t.v.y = 6; t.spin = Kit.rand(6, 12);
+  let pts = where === 'head' ? 250 : where === 'arm' ? 150 : 100; if (t.red) pts += 100; if (t.gold) pts = 500;
+  S.combo++; S.comboT = 2.5; pts += (S.combo - 1) * 25;
+  S.score += pts; S.hits++; if (!d.counted) { d.counted = true; S.duckHits++; }
+  if (t.gold) { S.time += 5; shell.toast('GOLDEN TIMMY +5s', '#ffd34d'); Kit.sfx.perfect(); }
+  else if (where === 'head') { shell.toast('HEADSHOT +' + pts, '#ff6b6b'); Kit.sfx.perfect(); }
+  else shell.toast('+' + pts + (S.combo > 1 ? '  x' + S.combo : ''), '#fff');
+  Kit.sfx.hit(); Kit.sfx.pop(); hitMark();
+  burst(d.c.center.clone(), t.gold ? 0xffd34d : t.red ? 0xff5252 : 0xffffff, 16, 4);
+}
+function killBot(b, d) {
+  b.dead = true; b.v.copy(d.v).multiplyScalar(0.4); b.v.y = 7; b.spin = Kit.rand(5, 9);
+  S.combo++; S.comboT = 2.5; const pts = 300 + (S.combo - 1) * 25; S.score += pts; S.hits++; if (!d.counted) { d.counted = true; S.duckHits++; }
+  shell.toast('ROBOT RUNNER +' + pts, '#7ef9ff'); Kit.sfx.hit(); Kit.sfx.boom(); hitMark(); burst(d.c.center.clone(), 0x7ef9ff, 18, 5);
+}
+const xhair = document.getElementById('xhair'); let hmT;
+function hitMark() { xhair.classList.add('hit'); clearTimeout(hmT); hmT = setTimeout(() => xhair.classList.remove('hit'), 140); }
+function burst(pos, color, n = 12, spd = 4) { for (let i = 0; i < n; i++) { const m = new THREE.Mesh(new THREE.OctahedronGeometry(0.06), new THREE.MeshBasicMaterial({ color, transparent: true })); m.position.copy(pos); scene.add(m); parts.push({ m, v: new THREE.Vector3(Kit.rand(-spd, spd), Kit.rand(0, spd * 1.4), Kit.rand(-spd, spd)), life: 0.6 }); } }
+
+/* ---------- robot runners (Xbot) ---------- */
+const botProto = Kit.fit(THREE, G.xbot.scene, 1.75); Kit.shadows(botProto);
+const runClip = G.xbot.animations.find((a) => a.name === 'run');
+function spawnBot() {
+  for (let tries = 0; tries < 30; tries++) {
+    const x = Kit.rand(-12, 16), z = Kit.rand(-11, 17); const g = groundAt(x, z); if (!g || !g.ok || g.y > 1) continue;
+    if (Math.hypot(x - player.end.x, z - player.end.z) < 7) continue;
+    const m = SkeletonUtils.clone(botProto); m.position.set(x, g.y, z); scene.add(m);
+    const mixer = new THREE.AnimationMixer(m); mixer.clipAction(runClip).play();
+    const b = { m, mixer, dead: false, v: new THREE.Vector3(), spin: 0, wp: null, life: 12, spd: Kit.rand(3.5, 4.5) }; pickWaypoint(b); bots.push(b); return;
+  }
+}
+function pickWaypoint(b) {
+  for (let i = 0; i < 20; i++) {
+    const a = Math.random() * Math.PI * 2, d = Kit.rand(4, 10); const x = b.m.position.x + Math.cos(a) * d, z = b.m.position.z + Math.sin(a) * d;
+    const g = groundAt(x, z); if (!g || !g.ok || Math.abs(g.y - b.m.position.y) > 0.4) continue;
+    ray.origin.set(b.m.position.x, b.m.position.y + 0.6, b.m.position.z); ray.direction.set(x - b.m.position.x, 0, z - b.m.position.z).normalize();
+    const hit = octree.rayIntersect(ray); if (hit && hit.distance < d + 0.6) continue;
+    b.wp = new THREE.Vector3(x, g.y, z); return;
+  }
+  b.wp = null;
+}
+
+/* ---------- pointer lock ---------- */
+const hint = document.getElementById('hint');
+function lock() { try { const p = renderer.domElement.requestPointerLock(); if (p && p.catch) p.catch(() => {}); } catch (e) {} }
+document.addEventListener('pointerlockchange', () => { const locked = document.pointerLockElement === renderer.domElement; hint.style.display = !locked && shell.active() ? 'block' : 'none'; if (!locked && shell.active() && !S.over && S.wasLocked) shell.togglePause(true); S.wasLocked = locked; });
+renderer.domElement.addEventListener('mousedown', (e) => { if (!shell.active()) return; if (document.pointerLockElement !== renderer.domElement) { lock(); return; } mouseDown = true; });
+addEventListener('mouseup', () => (mouseDown = false));
+document.body.addEventListener('mousemove', (e) => { if (document.pointerLockElement === renderer.domElement && shell.active()) { camera.rotation.y -= e.movementX / 500; camera.rotation.x = THREE.MathUtils.clamp(camera.rotation.x - e.movementY / 500, -1.5, 1.5); } });
+
+/* ---------- state ---------- */
+let S = { t: 0 };
+function reset() {
+  for (const t of targets) scene.remove(t.m); targets.length = 0; for (const b of bots) scene.remove(b.m); bots.length = 0;
+  for (const d of ducks) { d.live = false; d.m.visible = false; }
+  player.start.set(0, 0.35, 0); player.end.set(0, 1.2, 0); pVel.set(0, 0, 0); camera.rotation.set(0, 0, 0);
+  S = { t: 0, time: ROUND, score: 0, shots: 0, hits: 0, duckHits: 0, combo: 0, comboT: 0, spawnT: 0.3, botT: 6, over: false };
+  hud();
+}
+function hud() {
+  shell.stat('time', 'Time', `<span style="color:${S.time < 10 ? '#ff5b5b' : '#fff'}">${Math.ceil(Math.max(0, S.time))}s</span>`);
+  shell.stat('score', 'Score', S.score);
+  shell.stat('r_acc', 'Accuracy', S.shots ? Math.round((S.duckHits / S.shots) * 100) + '%' : '—');
+  shell.stat('r_combo', 'Combo', S.combo > 1 ? 'x' + S.combo : '—');
+}
+reset();
+
+/* ---------- loop ---------- */
+const clock = new THREE.Clock();
+function frame() { requestAnimationFrame(frame); step(Math.min(clock.getDelta(), 0.05)); }
+window.__dbg = { get S() { return S; }, targets, bots, ducks, shell, step: (d) => step(d), fire, camera, player };
+function step(dt) {
+  if (shell.paused) dt = 0;
+  const playing = shell.active() && !S.over;
+  if (shell.state === 'menu') { S.t += dt; camera.position.set(Math.sin(S.t * 0.1) * 12, 7, Math.cos(S.t * 0.1) * 12); camera.lookAt(2, 0, 3); }
+  if (playing) {
+    S.t += dt; S.time -= dt; fireCd -= dt; S.comboT -= dt; if (S.comboT <= 0) S.combo = 0;
+    if (mouseDown && fireCd <= 0 && document.pointerLockElement === renderer.domElement) { fire(); fireCd = 0.16; }
+    if (S.time <= 0) {
+      S.time = 0; S.over = true; hud();
+      shell.gameOver(S.score, `${S.hits} hits · ${S.shots ? Math.round((S.duckHits / S.shots) * 100) : 0}% accuracy · ${S.shots} ducks launched`);
+    }
+    S.spawnT -= dt; const alive = targets.filter((t) => !t.dead).length;
+    if (S.spawnT <= 0 && alive < 3 + Math.floor(S.t / 15)) { spawnTarget(); S.spawnT = Math.max(0.35, 1.1 - S.t / 80); }
+    S.botT -= dt; if (S.botT <= 0 && bots.filter((b) => !b.dead).length < 1 + Math.floor(S.t / 25)) { spawnBot(); S.botT = Kit.rand(5, 9); }
+  }
+  const sdt = dt / STEPS;
+  for (let i = 0; i < STEPS; i++) { if (playing) { controls(sdt); updatePlayer(sdt); } updateDucks(sdt); }
+  if (playing && camera.position.y < -25) { player.start.set(0, 0.35, 0); player.end.set(0, 1.2, 0); pVel.set(0, 0, 0); }
+
+  // targets
+  for (let i = targets.length - 1; i >= 0; i--) {
+    const t = targets[i];
+    if (t.dead) { t.v.y -= 20 * dt; t.m.position.addScaledVector(t.v, dt); t.m.rotation.x += t.spin * dt; t.m.rotation.z += t.spin * 0.5 * dt; if (t.m.position.y < t.y - 6 || (t.life -= dt) < -3) { scene.remove(t.m); targets.splice(i, 1); } continue; }
+    t.life -= dt;
+    if (t.life > 0) { t.rise = Math.min(1, t.rise + dt * 3.5); const e = t.rise; const s = e < 1 ? 1 + Math.sin(e * Math.PI) * 0.25 * (1 - e) + (e - 1) : 1; t.m.scale.setScalar(Math.max(0.01, Math.min(1.2, s))); }
+    else { t.m.scale.setScalar(Math.max(0.01, t.m.scale.x - dt * 4)); if (t.m.scale.x <= 0.02) { scene.remove(t.m); targets.splice(i, 1); continue; } }
+    if (t.strafe) { t.ph += dt; const nx = t.x + Math.sin(t.ph * 1.6) * t.strafe; const g = groundAt(nx, t.z, t.y + 2); if (g && Math.abs(g.y - t.y) < 0.3) t.m.position.x = nx; }
+    t.m.rotation.y = Kit.damp(t.m.rotation.y, Math.atan2(player.end.x - t.m.position.x, player.end.z - t.m.position.z), 3, dt);
+    t.m.rotation.z = Math.sin(S.t * 6 + i) * 0.05;
+  }
+  // bots
+  for (let i = bots.length - 1; i >= 0; i--) {
+    const b = bots[i]; b.mixer.update(dt);
+    if (b.dead) { b.v.y -= 20 * dt; b.m.position.addScaledVector(b.v, dt); b.m.rotation.x += b.spin * dt; if ((b.life -= dt) < 0 || b.m.position.y < -10) { scene.remove(b.m); bots.splice(i, 1); } continue; }
+    b.life -= dt; if (b.life < 0) { burst(b.m.position.clone().setY(b.m.position.y + 1), 0x7ef9ff, 10); scene.remove(b.m); bots.splice(i, 1); continue; }
+    if (!b.wp || b.m.position.distanceTo(b.wp) < 0.6) pickWaypoint(b);
+    if (b.wp) { _v.subVectors(b.wp, b.m.position); _v.y = 0; const d = _v.length(); _v.normalize(); b.m.position.addScaledVector(_v, Math.min(d, b.spd * dt)); const g = groundAt(b.m.position.x, b.m.position.z, b.m.position.y + 1.5); if (g) b.m.position.y = g.y; b.m.rotation.y = Kit.damp(b.m.rotation.y, Math.atan2(_v.x, _v.z), 8, dt); }
+  }
+  for (let i = parts.length - 1; i >= 0; i--) { const p = parts[i]; p.life -= dt; p.v.y -= 10 * dt; p.m.position.addScaledVector(p.v, dt); p.m.material.opacity = p.life / 0.6; if (p.life <= 0) { scene.remove(p.m); parts.splice(i, 1); } }
+
+  // held duck bob + recoil
+  recoil = Math.max(0, recoil - dt * 6);
+  const bob = onFloor && pVel.lengthSq() > 2 ? Math.sin(performance.now() / 110) * 0.012 : 0;
+  held.position.set(0.3, -0.26 + bob + recoil * 0.02, -0.6 + recoil * 0.08); held.visible = shell.state === 'play';
+  if (playing) hud();
+  renderer.render(scene, camera);
+  shell.endFrame();
+}
+shell.ready();
+frame();
+</script>
+</body>
+</html>
