@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gazillion Games: free 3D browser games</title>
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/site.css">
+<script src="js/games.js"></script>
+</head>
+<body>
+<main>
+  <section class="hero" id="hero"></section>
+
+  <div id="recentWrap" hidden>
+    <h2 class="sec" id="recent">🕘 Continue playing</h2>
+    <div class="row" id="recentRow"></div>
+  </div>
+
+  <h2 class="sec">🔥 Featured</h2>
+  <div class="grid" id="featured"></div>
+
+  <h2 class="sec" id="all"><span id="allTitle">✨ All games</span> <small id="count"></small></h2>
+  <div class="chips" id="chips"></div>
+  <div class="grid" id="allGrid"></div>
+
+  <h2 class="sec">🗂️ Categories</h2>
+  <div class="cats" id="cats"></div>
+
+  <footer>
+    <b>Gazillion Games</b> is a collection of free 3D games that run in your browser. No downloads, no sign-up.<br>
+    Starring <b>Timmy</b>. Other 3D models come from the <a href="https://github.com/mrdoob/three.js/tree/dev/examples/models/gltf" target="_blank" rel="noopener"><u>three.js examples</u></a> and <a href="https://github.com/KhronosGroup/glTF-Sample-Assets" target="_blank" rel="noopener"><u>Khronos glTF sample assets</u></a> repositories; see those repos for each model's license. Built with <a href="https://threejs.org" target="_blank" rel="noopener"><u>three.js</u></a>.
+  </footer>
+</main>
+<script>
+renderChrome(new URLSearchParams(location.search).get('cat') || 'home');
+const P = new URLSearchParams(location.search);
+let cat = P.get('cat') || 'All', query = (P.get('q') || '').trim().toLowerCase();
+
+/* hero carousel */
+const featuredIds = ['timmy-dash', 'drift-king', 'sky-hoops', 'duck-blaster', 'robo-rush', 'timmy-tower'];
+const hero = document.getElementById('hero');
+hero.innerHTML = featuredIds.map((id, i) => { const g = GG.byId(id); return `
+  <div class="slide ${i ? '' : 'on'}" style="--c:${g.color}">
+    <img src="${GG.thumb(g)}" alt="">
+    <div class="info"><span class="kicker">${g.badge === 'HOT' ? '🔥 TRENDING' : g.badge === 'TOP' ? '⭐ TOP PICK' : '✨ NEW'}</span>
+      <h1>${g.title}</h1><p>${g.tagline}</p>
+      <a class="btn-play" href="play.html?g=${g.id}">▶ Play now</a></div>
+  </div>`; }).join('') + `<div class="dots">${featuredIds.map((_, i) => `<button class="${i ? '' : 'on'}" aria-label="Slide ${i + 1}"></button>`).join('')}</div>`;
+let slide = 0; const slides = hero.querySelectorAll('.slide'), dots = hero.querySelectorAll('.dots button');
+function go(i) { slides[slide].classList.remove('on'); dots[slide].classList.remove('on'); slide = (i + slides.length) % slides.length; slides[slide].classList.add('on'); dots[slide].classList.add('on'); }
+dots.forEach((d, i) => (d.onclick = () => { go(i); restart(); }));
+let timer; function restart() { clearInterval(timer); timer = setInterval(() => go(slide + 1), 6000); } restart();
+
+/* recently played */
+const recent = GG.get('recent', []).map(GG.byId).filter(Boolean);
+if (recent.length) { document.getElementById('recentWrap').hidden = false; document.getElementById('recentRow').innerHTML = recent.map(GG.card).join(''); }
+
+/* featured: three hottest */
+document.getElementById('featured').innerHTML = ['timmy-dash', 'drift-king', 'timmy-tower', 'duck-blaster'].map((id) => GG.card(GG.byId(id))).join('');
+
+/* all games + filters */
+const chips = document.getElementById('chips');
+const used = CATEGORIES.filter(([c]) => GAMES.some((g) => g.cats.includes(c)));
+chips.innerHTML = [['All', '🎮'], ...used].map(([c, i]) => `<button class="chip ${c === cat ? 'on' : ''}" data-c="${c}">${i} ${c}</button>`).join('');
+chips.onclick = (e) => { const b = e.target.closest('.chip'); if (!b) return; cat = b.dataset.c; chips.querySelectorAll('.chip').forEach((x) => x.classList.toggle('on', x === b)); draw(); };
+const search = document.querySelector('.search');
+search.querySelector('input').addEventListener('input', (e) => { query = e.target.value.trim().toLowerCase(); draw(); });
+search.addEventListener('submit', (e) => { e.preventDefault(); document.getElementById('all').scrollIntoView({ behavior: 'smooth' }); });
+function draw() {
+  const list = GAMES.filter((g) => (cat === 'All' || g.cats.includes(cat)) && (!query || (g.title + ' ' + g.tagline + ' ' + g.cats.join(' ')).toLowerCase().includes(query)));
+  document.getElementById('allTitle').textContent = query ? `🔎 Results for “${query}”` : cat === 'All' ? '✨ All games' : `${(CATEGORIES.find((c) => c[0] === cat) || ['', '🎮'])[1]} ${cat} games`;
+  document.getElementById('count').textContent = list.length + (list.length === 1 ? ' game' : ' games');
+  document.getElementById('allGrid').innerHTML = list.length ? list.map(GG.card).join('') : `<div class="empty">No games match that yet. We're still building the other gazillion. 🛠️</div>`;
+}
+draw();
+if (P.get('cat') || P.get('q')) setTimeout(() => document.getElementById('all').scrollIntoView(), 50);
+
+document.getElementById('cats').innerHTML = used.map(([c, i]) => `<a class="cat" href="index.html?cat=${c}"><span>${i}</span>${c}<small>${GAMES.filter((g) => g.cats.includes(c)).length}</small></a>`).join('');
+</script>
+</body>
+</html>

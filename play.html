@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Play · Gazillion Games</title>
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/site.css">
+<script src="js/games.js"></script>
+</head>
+<body>
+<main>
+  <div class="play-wrap">
+    <div>
+      <div class="stage">
+        <div class="frame" id="frame"></div>
+        <div class="stage-bar">
+          <img id="icon" alt="">
+          <div><h1 id="title"></h1><small id="cats"></small></div>
+          <div class="sp"></div>
+          <button class="ibtn" id="like" title="Like">👍 <span>Like</span></button>
+          <button class="ibtn" id="restart" title="Restart">↻</button>
+          <button class="ibtn" id="full" title="Fullscreen">⛶ <span>Fullscreen</span></button>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="bestbox"><div><small>Your best</small><b id="best">—</b></div><div><small>Last score</small><b id="last" style="color:#fff">—</b></div></div>
+      </div>
+      <div class="panel">
+        <h3>About this game</h3>
+        <p id="about"></p>
+        <h3 style="margin-top:18px">Controls</h3>
+        <div class="keys" id="keys"></div>
+        <h3 style="margin-top:18px">Starring these 3D models</h3>
+        <div class="tags" id="models"></div>
+        <h3 style="margin-top:18px">Categories</h3>
+        <div class="tags" id="tags"></div>
+      </div>
+    </div>
+    <aside class="more"><h3>More games</h3><div id="more"></div></aside>
+  </div>
+  <footer>Tip: click inside the game first so it gets your keyboard input. Press <b>P</b> to pause and <b>M</b> to mute.</footer>
+</main>
+<script>
+const g = GG.byId(new URLSearchParams(location.search).get('g')) || GAMES[0];
+renderChrome(null);
+document.title = g.title + ' · Gazillion Games';
+document.querySelector('.search').addEventListener('submit', () => {});
+const frame = document.getElementById('frame');
+function load() {
+  frame.innerHTML = `<iframe src="games/${g.id}.html" title="${g.title}" allow="fullscreen; pointer-lock; autoplay" allowfullscreen></iframe>`;
+  const f = frame.querySelector('iframe'); f.addEventListener('load', () => { try { f.contentWindow.focus(); } catch (e) {} });
+}
+load();
+document.getElementById('icon').src = GG.thumb(g);
+document.getElementById('title').textContent = g.title;
+document.getElementById('cats').textContent = g.cats.join(' · ');
+document.getElementById('about').textContent = g.about;
+document.getElementById('keys').innerHTML = g.controls.map(([k, v]) => `<kbd>${k}</kbd><span>${v}</span>`).join('');
+document.getElementById('models').innerHTML = g.models.map((m) => `<span>🧊 ${m}</span>`).join('');
+document.getElementById('tags').innerHTML = g.cats.map((c) => `<a href="index.html?cat=${c}">${(CATEGORIES.find((x) => x[0] === c) || ['', '🎮'])[1]} ${c}</a>`).join('');
+const bestEl = document.getElementById('best'), lastEl = document.getElementById('last');
+const showBest = () => { const b = GG.get('best_' + g.id, 0); bestEl.textContent = b || '—'; };
+showBest();
+
+// recently played
+GG.set('recent', [g.id, ...GG.get('recent', []).filter((x) => x !== g.id)].slice(0, 8));
+
+// likes (stored locally)
+const likeBtn = document.getElementById('like');
+const liked = () => GG.get('liked', []).includes(g.id);
+const paintLike = () => { likeBtn.classList.toggle('on', liked()); likeBtn.querySelector('span').textContent = liked() ? 'Liked' : 'Like'; };
+likeBtn.onclick = () => { const l = GG.get('liked', []); GG.set('liked', liked() ? l.filter((x) => x !== g.id) : [...l, g.id]); paintLike(); };
+paintLike();
+document.getElementById('restart').onclick = load;
+document.getElementById('full').onclick = () => { const el = frame; (el.requestFullscreen || el.webkitRequestFullscreen).call(el); setTimeout(() => { try { frame.querySelector('iframe').contentWindow.focus(); } catch (e) {} }, 300); };
+
+// scores reported by the game
+addEventListener('message', (e) => {
+  const d = e.data; if (!d || d.type !== 'gg-score' || d.game !== g.id) return;
+  lastEl.textContent = d.score; GG.set('best_' + g.id, Math.max(GG.get('best_' + g.id, 0), d.best || d.score)); showBest();
+  const t = document.createElement('div'); t.className = 'score-toast'; t.textContent = d.score >= d.best && d.score > 0 ? `🎉 New best in ${g.title}: ${d.score}!` : `Score: ${d.score}`; document.body.appendChild(t); setTimeout(() => t.remove(), 3500);
+});
+
+// more games
+document.getElementById('more').innerHTML = GAMES.filter((x) => x.id !== g.id).map((x) => `<a class="mini" href="play.html?g=${x.id}"><img src="${GG.thumb(x)}" alt=""><div><b>${x.title}</b><small>${x.cats.join(' · ')}</small></div></a>`).join('');
+</script>
+</body>
+</html>
